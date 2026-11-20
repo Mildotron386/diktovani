@@ -1,0 +1,9 @@
+# Závislosti lokálního přepisu. mlx-whisper se instaluje zvlášť s --no-deps,
+# protože jinak stahuje PyTorch (přes 1 GB), který za běhu nepotřebuje.
+mlx>=0.22
+numba>=0.61
+scipy>=1.13
+tqdm
+more-itertools
+tiktoken>=0.7
+huggingface_hub>=0.25
