@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import subprocess
 import time
@@ -31,7 +32,9 @@ from AppKit import (
     NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel,
 )
-from Foundation import NSObject, NSTimer
+from Foundation import NSEvent, NSObject, NSPointInRect, NSRunLoop, NSRunLoopCommonModes, NSTimer
+
+log = logging.getLogger("diktovani")
 
 from diktovani.coordinator import Snapshot, State
 
@@ -195,6 +198,7 @@ class Overlay:
         self.panel.setHasShadow_(True)
         self.panel.setIgnoresMouseEvents_(True)
         self.panel.setHidesOnDeactivate_(False)
+        self.panel.setCanHide_(False)
         self.panel.setCollectionBehavior_(
             NSWindowCollectionBehaviorCanJoinAllSpaces
             | NSWindowCollectionBehaviorStationary
@@ -253,9 +257,11 @@ class Overlay:
     def _schedule(self, interval: float) -> None:
         if self._timer is not None:
             self._timer.invalidate()
-        self._timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+        # Společné režimy běhové smyčky: časovač běží i když systém zrovna sleduje menu nebo tah myší.
+        self._timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             interval, self._target, "tick:", None, True
         )
+        NSRunLoop.mainRunLoop().addTimer_forMode_(self._timer, NSRunLoopCommonModes)
         self._fast = interval < 0.1
 
     def wake(self) -> None:
@@ -265,7 +271,14 @@ class Overlay:
         self._tick()
 
     def _position(self, width: float) -> None:
-        screen = NSScreen.mainScreen() or NSScreen.screens()[0]
+        # Obrazovka, kde je kurzor myši (u více monitorů tam, kam se uživatel dívá).
+        mouse = NSEvent.mouseLocation()
+        screen = None
+        for candidate in NSScreen.screens() or []:
+            if NSPointInRect(mouse, candidate.frame()):
+                screen = candidate
+                break
+        screen = screen or NSScreen.mainScreen() or NSScreen.screens()[0]
         vf = screen.visibleFrame()
         x = vf.origin.x + (vf.size.width - width) / 2
         y = vf.origin.y + BOTTOM_MARGIN
@@ -282,21 +295,25 @@ class Overlay:
             self.item_health.setTitle_(self._health())
             self._last_state = st
         if st == State.IDLE:
-            if self._visible:
+            if self._visible or self.panel.isVisible():
                 self.panel.orderOut_(None)
-                self._visible = False
+            self._visible = False
             if self._fast:
                 self._schedule(0.25)
             return
         self.view.snap = snap
         self.view.rec_seconds = self._rec()
         width = pill_width(snap)
-        if not self._visible or abs(width - self._last_width) > 1:
+        showing = self._visible and self.panel.isVisible()
+        if not showing or abs(width - self._last_width) > 1:
             self._position(width)
             self.view.setFrame_(NSMakeRect(0, 0, width, PILL_H))
             self._last_width = width
-        if not self._visible:
+        if not showing:
+            # Kdyby pilulku schoval systém (přepnutí plochy, monitor), ukáže se znovu.
             self.panel.orderFrontRegardless()
+            if not self._visible:
+                log.info("Pilulka zobrazena (stav %s).", st.value)
             self._visible = True
         self.view.setNeedsDisplay_(True)
 
