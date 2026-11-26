@@ -187,6 +187,7 @@ def main() -> None:
     overlay = Overlay(
         get_snapshot=coord.snapshot,
         get_rec_seconds=coord.recording_seconds,
+        get_anchor=lambda: getattr(coord.current_target, "frame", None),
         get_health=health_text,
         actions={
             "open_log": lambda: subprocess.Popen(["/usr/bin/open", "-a", "Console", str(LOG_DIR / "diktovani.log")]),

@@ -32,11 +32,12 @@ from AppKit import (
     NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel,
 )
-from Foundation import NSEvent, NSObject, NSPointInRect, NSRunLoop, NSRunLoopCommonModes, NSTimer
+from Foundation import NSEvent, NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer
 
 log = logging.getLogger("diktovani")
 
 from diktovani.coordinator import Snapshot, State
+from diktovani.placement import contains_point, pill_origin
 
 PILL_H = 40.0
 BOTTOM_MARGIN = 28.0
@@ -171,11 +172,14 @@ class Overlay:
         self,
         get_snapshot: Callable[[], Snapshot],
         get_rec_seconds: Callable[[], float],
+        get_anchor: Callable[[], tuple | None],
         get_health: Callable[[], str],
         actions: dict[str, Callable[[], None]],
     ) -> None:
         self._get = get_snapshot
         self._rec = get_rec_seconds
+        self._anchor = get_anchor
+        self._last_anchor = None
         self._health = get_health
         actions = dict(actions)
         actions["tick"] = self._tick
@@ -270,18 +274,23 @@ class Overlay:
             self._schedule(1 / 30)
         self._tick()
 
-    def _position(self, width: float) -> None:
-        # Obrazovka, kde je kurzor myši (u více monitorů tam, kam se uživatel dívá).
-        mouse = NSEvent.mouseLocation()
+    def _position(self, width: float, window) -> None:
+        # Obrazovka s oknem, do kterého se diktuje; bez okna ta s kurzorem myši.
+        if window is not None:
+            point = (window[0] + window[2] / 2, window[1] + window[3] / 2)
+        else:
+            mouse = NSEvent.mouseLocation()
+            point = (mouse.x, mouse.y)
         screen = None
         for candidate in NSScreen.screens() or []:
-            if NSPointInRect(mouse, candidate.frame()):
+            f = candidate.frame()
+            if contains_point((f.origin.x, f.origin.y, f.size.width, f.size.height), *point):
                 screen = candidate
                 break
         screen = screen or NSScreen.mainScreen() or NSScreen.screens()[0]
         vf = screen.visibleFrame()
-        x = vf.origin.x + (vf.size.width - width) / 2
-        y = vf.origin.y + BOTTOM_MARGIN
+        visible = (vf.origin.x, vf.origin.y, vf.size.width, vf.size.height)
+        x, y = pill_origin(window, visible, width, PILL_H, BOTTOM_MARGIN)
         self.panel.setFrame_display_(NSMakeRect(x, y, width, PILL_H), True)
 
     def _tick(self) -> None:
@@ -305,15 +314,17 @@ class Overlay:
         self.view.rec_seconds = self._rec()
         width = pill_width(snap)
         showing = self._visible and self.panel.isVisible()
-        if not showing or abs(width - self._last_width) > 1:
-            self._position(width)
+        anchor = self._anchor()
+        if not showing or abs(width - self._last_width) > 1 or anchor != self._last_anchor:
+            self._last_anchor = anchor
+            self._position(width, anchor)
             self.view.setFrame_(NSMakeRect(0, 0, width, PILL_H))
             self._last_width = width
         if not showing:
             # Kdyby pilulku schoval systém (přepnutí plochy, monitor), ukáže se znovu.
             self.panel.orderFrontRegardless()
             if not self._visible:
-                log.info("Pilulka zobrazena (stav %s).", st.value)
+                log.info("Pilulka zobrazena (stav %s, %s).", st.value, "u okna" if anchor else "dole na obrazovce")
             self._visible = True
         self.view.setNeedsDisplay_(True)
 

@@ -20,13 +20,55 @@ RESTORE_AFTER = 1.5
 class Target:
     pid: int
     name: str
+    frame: tuple[float, float, float, float] | None = None  # okno v souřadnicích Cocoa
+
+
+AX_TIMEOUT = 0.2
+
+
+def _ax_point(value, kind):
+    import ApplicationServices as AS
+
+    ok, point = AS.AXValueGetValue(value, kind, None)
+    return point if ok else None
+
+
+def focused_window_frame(pid: int):
+    """Rámeček okna, do kterého se píše. None, když ho aplikace neprozradí (pak dole na obrazovce)."""
+    try:
+        import ApplicationServices as AS
+        from AppKit import NSScreen
+
+        from diktovani.placement import ax_to_cocoa
+
+        app = AS.AXUIElementCreateApplication(pid)
+        AS.AXUIElementSetMessagingTimeout(app, AX_TIMEOUT)
+        err, window = AS.AXUIElementCopyAttributeValue(app, AS.kAXFocusedWindowAttribute, None)
+        if err != 0 or window is None:
+            return None
+        err, pos = AS.AXUIElementCopyAttributeValue(window, AS.kAXPositionAttribute, None)
+        err2, size = AS.AXUIElementCopyAttributeValue(window, AS.kAXSizeAttribute, None)
+        if err != 0 or err2 != 0 or pos is None or size is None:
+            return None
+        point_type = getattr(AS, "kAXValueTypeCGPoint", None) or AS.kAXValueCGPointType
+        size_type = getattr(AS, "kAXValueTypeCGSize", None) or AS.kAXValueCGSizeType
+        p = _ax_point(pos, point_type)
+        s = _ax_point(size, size_type)
+        if p is None or s is None:
+            return None
+        primary_h = NSScreen.screens()[0].frame().size.height
+        return ax_to_cocoa(float(p.x), float(p.y), float(s.width), float(s.height), float(primary_h))
+    except Exception as exc:
+        log.info("Okno pro pilulku nezjištěno (%s), pilulka bude dole na obrazovce.", type(exc).__name__)
+        return None
 
 
 def capture_target() -> Target | None:
     app = NSWorkspace.sharedWorkspace().frontmostApplication()
     if app is None:
         return None
-    return Target(pid=int(app.processIdentifier()), name=str(app.localizedName() or ""))
+    pid = int(app.processIdentifier())
+    return Target(pid=pid, name=str(app.localizedName() or ""), frame=focused_window_frame(pid))
 
 
 def _snapshot_clipboard(pb) -> list[tuple[str, bytes]]:

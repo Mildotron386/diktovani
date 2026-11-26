@@ -147,6 +147,10 @@ class Coordinator:
                 last_summary=self._last_summary,
             )
 
+    @property
+    def current_target(self) -> Any:
+        return self._target
+
     def processing_for(self) -> float:
         with self._lock:
             if self._state == State.PROCESSING:
@@ -226,19 +230,20 @@ class Coordinator:
 
     def _start(self) -> None:
         self._counter += 1
-        self._set(State.STARTING, "")
-        with self._lock:
-            self._levels.clear()
-        self._target = None
         try:
             # Lokální model se zahřívá, zatímco uživatel mluví.
             self.d.warm()
         except Exception:
             log.exception("Zahřátí Whisperu se nepodařilo spustit.")
+        self._target = None
         try:
+            # Ještě před zobrazením pilulky, ať se ukáže rovnou u správného okna.
             self._target = self.d.capture_target()
         except Exception:
             log.exception("Nepodařilo se zjistit cílovou aplikaci.")
+        with self._lock:
+            self._levels.clear()
+        self._set(State.STARTING, "")
         live = None
         try:
             live = self.d.make_live()
