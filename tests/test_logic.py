@@ -315,3 +315,31 @@ def test_cancel():
     c.toggle(); _wait_state(c, {State.RECORDING})
     c.cancel(); assert _wait_state(c, {State.NOTICE}) == State.NOTICE
     assert pasted == []
+
+
+def test_warm_called_on_start():
+    warmed = []
+    deps = Deps(
+        make_recorder=lambda c, l: FakeRecorder(_speech()),
+        make_live=lambda: None,
+        whisper=lambda pcm, s: _done("text"),
+        whisper_timeout=lambda s: 1.0,
+        flash=None,
+        capture_target=lambda: None,
+        paste=lambda t, g: "pasted",
+        play=lambda n: None,
+        warm=lambda: warmed.append(1),
+    )
+    c = Coordinator(deps)
+    c.toggle(); _wait_state(c, {State.RECORDING})
+    assert warmed == [1]
+
+
+def test_hallucination_only_is_notice_not_error():
+    def bad_flash(pcm, s):
+        raise RuntimeError("503")
+
+    c, pasted, played = _coord(_speech(), whisper_result="Titulky vytvořil JohnyX", flash=bad_flash)
+    c.toggle(); _wait_state(c, {State.RECORDING})
+    c.toggle(); assert _wait_state(c, {State.NOTICE}) == State.NOTICE
+    assert pasted == [] and "Basso" not in played

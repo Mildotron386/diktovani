@@ -11,7 +11,7 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def timeout_for(seconds: float) -> float:
     """Tvrdý limit podle délky nahrávky. M4 přepisuje zhruba 20x rychleji než reálný čas."""
-    return 4.0 + 0.25 * seconds
+    return 12.0 + 0.25 * seconds
 
 
 class WhisperClient:
@@ -34,6 +34,19 @@ class WhisperClient:
         if not body.get("ok"):
             raise RuntimeError(body.get("error", "whisper error"))
         return body.get("text", "")
+
+    def warm(self, reason: str = "fn") -> None:
+        """Požádá server o zahřátí modelu. Nečeká na něj, chyby ignoruje."""
+
+        def call() -> None:
+            try:
+                req = urllib.request.Request(self.base + f"/warm?{reason}", data=b"", method="POST")
+                with _opener.open(req, timeout=1.0) as resp:
+                    resp.read()
+            except Exception:
+                pass
+
+        self._pool.submit(call)
 
     def health(self, timeout: float = 2.0) -> dict:
         with _opener.open(self.base + "/health", timeout=timeout) as resp:

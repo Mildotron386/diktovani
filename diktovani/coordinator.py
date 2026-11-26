@@ -73,6 +73,7 @@ class Deps:
     paste: Callable[[str, Any], str]
     play: Callable[[str], None]
     on_change: Callable[[], None] = lambda: None
+    warm: Callable[[], None] = lambda: None
     clock: Callable[[], float] = time.monotonic
 
 
@@ -230,6 +231,11 @@ class Coordinator:
             self._levels.clear()
         self._target = None
         try:
+            # Lokální model se zahřívá, zatímco uživatel mluví.
+            self.d.warm()
+        except Exception:
+            log.exception("Zahřátí Whisperu se nepodařilo spustit.")
+        try:
             self._target = self.d.capture_target()
         except Exception:
             log.exception("Nepodařilo se zjistit cílovou aplikaci.")
@@ -311,8 +317,10 @@ class Coordinator:
         if live is not None and not (live_fut and live_fut.done()):
             live.cancel()
         engine, text = res.engine, res.text
+        dropped = False
         if engine == "whisper":
             text = textfix.drop_hallucinations(text)
+            dropped = not text
         if not text and self.d.flash is not None:
             log.warning("Live: %s, Whisper: %s. Zkouším Gemini Flash.", res.live_status, res.whisper_status)
             try:
@@ -321,6 +329,10 @@ class Coordinator:
             except Exception as exc:
                 log.error("Gemini Flash selhal: %s", type(exc).__name__)
         t_text = self.d.clock()
+        if not text and dropped:
+            log.info("Whisper slyšel jen šum, nic se nevkládá (nahrávka=%.1fs).", seconds)
+            self._set(State.NOTICE, "Nic jsem neslyšel")
+            return
         if not text:
             log.error(
                 "Přepis selhal: nahrávka=%.1fs live=%s whisper=%s čekání=%.2fs",

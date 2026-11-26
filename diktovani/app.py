@@ -76,7 +76,7 @@ def main() -> None:
     loop = gemini.AsyncLoop() if cfg.has_gemini and cfg.use_live else None
 
     def make_live():
-        if loop is None:
+        if loop is None or not gemini.GeminiLive.available():
             return None
         return gemini.GeminiLive(loop, cfg.gemini_api_key, cfg.live_model)
 
@@ -106,6 +106,7 @@ def main() -> None:
         paste=paste.paste,
         play=play,
         on_change=on_change,
+        warm=lambda: whisper.warm("fn"),
     )
     coord = Coordinator(deps, max_seconds=cfg.max_seconds, trailing_space=cfg.trailing_space, sounds=Sounds())
 
@@ -214,6 +215,7 @@ def main() -> None:
         def didWake_(self, note):
             log.info("Mac se probudil: obnovuji mikrofon a kontroluji Whisper.")
             audio.request_reinit()
+            whisper.warm("wake")
             threading.Thread(target=check_whisper, daemon=True).start()
 
     observer = WakeObserver.alloc().init()

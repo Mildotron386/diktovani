@@ -43,6 +43,14 @@ class AsyncLoop:
 class GeminiLive:
     """Jedna Live relace na jeden diktát."""
 
+    # Po několika neúspěšných připojeních za sebou se Live do restartu aplikace nezkouší.
+    connect_failures = 0
+    MAX_CONNECT_FAILURES = 3
+
+    @classmethod
+    def available(cls) -> bool:
+        return cls.connect_failures < cls.MAX_CONNECT_FAILURES
+
     def __init__(self, loop: AsyncLoop, api_key: str, model: str) -> None:
         self._loop = loop
         self._key = api_key
@@ -94,8 +102,16 @@ class GeminiLive:
         try:
             session = await asyncio.wait_for(cm.__aenter__(), CONNECT_TIMEOUT)
         except Exception as exc:
-            log.warning("Gemini Live: připojení selhalo (%s).", type(exc).__name__)
+            GeminiLive.connect_failures += 1
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log.warning(
+                "Gemini Live: připojení selhalo (%s, HTTP %s, %dx za sebou).",
+                type(exc).__name__, status if status is not None else "-", GeminiLive.connect_failures,
+            )
+            if not GeminiLive.available():
+                log.warning("Gemini Live vypnut do restartu aplikace, přepisuje lokální Whisper.")
             raise
+        GeminiLive.connect_failures = 0
         self.connect_seconds = time.monotonic() - self._t_start
         sender = asyncio.create_task(self._sender(session, types))
         receiver = asyncio.create_task(self._receiver(session))
