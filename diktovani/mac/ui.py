@@ -199,21 +199,8 @@ class Overlay:
         self._timer = None
         self._fast = False
 
-        self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, 200, PILL_H),
-            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
-            NSBackingStoreBuffered,
-            False,
-        )
-        self.panel.setOpaque_(False)
-        self.panel.setBackgroundColor_(NSColor.clearColor())
-        self.panel.setHasShadow_(True)
-        self.panel.setIgnoresMouseEvents_(True)
-        self.panel.setHidesOnDeactivate_(False)
-        self.panel.setCanHide_(False)
-        self._apply_window_flags()
-        self.view = PillView.alloc().initWithFrame_(NSMakeRect(0, 0, 200, PILL_H))
-        self.panel.setContentView_(self.view)
+        self._old_panels: list = []
+        self._make_panel()
 
         self.status = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         self.menu = NSMenu.alloc().init()
@@ -235,6 +222,32 @@ class Overlay:
         self.status.setMenu_(self.menu)
         self._set_icon(State.IDLE)
         self._schedule(0.25)
+
+    def _make_panel(self) -> None:
+        """Nové okénko pilulky. Vytváří se při každém diktátu: po dnech běhu, uspání
+        a přepínání ploch se staré okénko v macOS občas přestalo ukazovat (2026-11-26 až 28)."""
+        old = getattr(self, "panel", None)
+        if old is not None:
+            old.orderOut_(None)
+            # Starší okénka držet chvíli naživu, ať je macOS neuvolní uprostřed překreslení.
+            self._old_panels.append(old)
+            del self._old_panels[:-2]
+        self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 200, PILL_H),
+            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+            NSBackingStoreBuffered,
+            False,
+        )
+        self.panel.setReleasedWhenClosed_(False)
+        self.panel.setOpaque_(False)
+        self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(True)
+        self.panel.setIgnoresMouseEvents_(True)
+        self.panel.setHidesOnDeactivate_(False)
+        self.panel.setCanHide_(False)
+        self._apply_window_flags()
+        self.view = PillView.alloc().initWithFrame_(NSMakeRect(0, 0, 200, PILL_H))
+        self.panel.setContentView_(self.view)
 
     def _apply_window_flags(self) -> None:
         self.panel.setLevel_(self._level)
@@ -350,6 +363,9 @@ class Overlay:
             if self._fast:
                 self._schedule(0.25)
             return
+        if not self._visible:
+            self._make_panel()
+            self._last_width = 0.0
         self.view.snap = snap
         self.view.rec_seconds = self._rec()
         width = pill_width(snap)
