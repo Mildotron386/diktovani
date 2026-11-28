@@ -33,6 +33,7 @@ from AppKit import (
     NSWindowStyleMaskNonactivatingPanel,
 )
 from Foundation import NSEvent, NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer
+from PyObjCTools import AppHelper
 
 log = logging.getLogger("diktovani")
 
@@ -41,6 +42,12 @@ from diktovani.placement import contains_point, pill_origin
 
 PILL_H = 40.0
 BOTTOM_MARGIN = 28.0
+# Úrovně oken: nad běžnými okny, panely i lištou. Když pilulka přesto není vidět,
+# zkusí se nejvyšší běžná úroveň (spořič obrazovky).
+LEVEL_NORMAL = 101  # NSPopUpMenuWindowLevel
+LEVEL_HIGH = 1000  # NSScreenSaverWindowLevel
+OCCLUSION_VISIBLE = 1 << 1  # NSWindowOcclusionStateVisible
+VERIFY_AFTER = 0.35
 BAR_COUNT = 18
 
 STATUS_TEXT = {
@@ -172,14 +179,16 @@ class Overlay:
         self,
         get_snapshot: Callable[[], Snapshot],
         get_rec_seconds: Callable[[], float],
-        get_anchor: Callable[[], tuple | None],
+        get_target: Callable[[], object],
         get_health: Callable[[], str],
         actions: dict[str, Callable[[], None]],
     ) -> None:
         self._get = get_snapshot
         self._rec = get_rec_seconds
-        self._anchor = get_anchor
+        self._target_fn = get_target
         self._last_anchor = None
+        self._level = LEVEL_NORMAL
+        self._show_token = 0
         self._health = get_health
         actions = dict(actions)
         actions["tick"] = self._tick
@@ -196,18 +205,13 @@ class Overlay:
             NSBackingStoreBuffered,
             False,
         )
-        self.panel.setLevel_(25)  # NSStatusWindowLevel
         self.panel.setOpaque_(False)
         self.panel.setBackgroundColor_(NSColor.clearColor())
         self.panel.setHasShadow_(True)
         self.panel.setIgnoresMouseEvents_(True)
         self.panel.setHidesOnDeactivate_(False)
         self.panel.setCanHide_(False)
-        self.panel.setCollectionBehavior_(
-            NSWindowCollectionBehaviorCanJoinAllSpaces
-            | NSWindowCollectionBehaviorStationary
-            | NSWindowCollectionBehaviorFullScreenAuxiliary
-        )
+        self._apply_window_flags()
         self.view = PillView.alloc().initWithFrame_(NSMakeRect(0, 0, 200, PILL_H))
         self.panel.setContentView_(self.view)
 
@@ -231,6 +235,42 @@ class Overlay:
         self.status.setMenu_(self.menu)
         self._set_icon(State.IDLE)
         self._schedule(0.25)
+
+    def _apply_window_flags(self) -> None:
+        self.panel.setLevel_(self._level)
+        self.panel.setFloatingPanel_(True)
+        self.panel.setCollectionBehavior_(
+            NSWindowCollectionBehaviorCanJoinAllSpaces
+            | NSWindowCollectionBehaviorStationary
+            | NSWindowCollectionBehaviorFullScreenAuxiliary
+        )
+
+    def _verify(self, token: int, retry: bool) -> None:
+        """Ověří, že pilulku opravdu vidíte. Když ne, zkusí vyšší úroveň a zapíše diagnostiku."""
+        if token != self._show_token or not self._visible:
+            return
+        try:
+            occ = int(self.panel.occlusionState())
+            on_space = bool(self.panel.isOnActiveSpace())
+        except Exception:
+            return
+        seen = bool(self.panel.isVisible()) and bool(occ & OCCLUSION_VISIBLE) and on_space
+        target = self._target_fn()
+        f = self.panel.frame()
+        log.info(
+            "Pilulka ověřena: vidět=%s aplikace=%s plocha=%s úroveň=%d pilulka=(%d,%d) okno=%s",
+            "ano" if seen else "NE",
+            getattr(target, "name", "?") or "?",
+            "aktivní" if on_space else "jiná",
+            self._level,
+            f.origin.x, f.origin.y,
+            tuple(int(v) for v in target.frame) if getattr(target, "frame", None) else "-",
+        )
+        if not seen and retry and self._level < LEVEL_HIGH:
+            self._level = LEVEL_HIGH
+            self._apply_window_flags()
+            self.panel.orderFrontRegardless()
+            AppHelper.callLater(VERIFY_AFTER, self._verify, token, False)
 
     def _info_item(self, title: str):
         item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
@@ -314,7 +354,7 @@ class Overlay:
         self.view.rec_seconds = self._rec()
         width = pill_width(snap)
         showing = self._visible and self.panel.isVisible()
-        anchor = self._anchor()
+        anchor = getattr(self._target_fn(), "frame", None)
         if not showing or abs(width - self._last_width) > 1 or anchor != self._last_anchor:
             self._last_anchor = anchor
             self._position(width, anchor)
@@ -322,10 +362,14 @@ class Overlay:
             self._last_width = width
         if not showing:
             # Kdyby pilulku schoval systém (přepnutí plochy, monitor), ukáže se znovu.
+            first = not self._visible
+            self._apply_window_flags()
             self.panel.orderFrontRegardless()
-            if not self._visible:
-                log.info("Pilulka zobrazena (stav %s, %s).", st.value, "u okna" if anchor else "dole na obrazovce")
             self._visible = True
+            if first:
+                log.info("Pilulka zobrazena (stav %s, %s).", st.value, "u okna" if anchor else "dole na obrazovce")
+                self._show_token += 1
+                AppHelper.callLater(VERIFY_AFTER, self._verify, self._show_token, True)
         self.view.setNeedsDisplay_(True)
 
 
